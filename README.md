@@ -34,7 +34,7 @@ type ReserveSpec = { context: { sku: string }; result: string };
 
 - Writes 1 middleware against a spec.
 - Acts either side of `next()`.
-- May rewrite what it hands back.
+- May rewrite what it hands back, as long as it adds nothing.
 - May call `next()` again, so a retry is 1 middleware.
 
 ```ts
@@ -94,7 +94,34 @@ await stack.run({
 
 - What it adds is **not** inferred from the `next()` call. Name it, or the
   context is unchanged.
-- A middleware adding nothing stays as it was: `next()` takes no argument.
+- What it adds wins, so a name already on the context is overridden — its type
+  along with its value.
+
+```ts
+const overriding = middleware<{
+  context: { a: 1 };
+  result: void;
+  adds: { a: 2 };
+}>(async ({ next }) => next({ a: 2 }));
+
+const stack = middlewareStack<{ context: { a: 1 }; result: void }>().use(overriding);
+
+await stack.run({ context: { a: 1 }, body: async (context) => void context.a });
+// context.a is 2, its type along with its value
+```
+
+- A shallow merge, 1 name deep: a name it adds carries its whole value, never
+  one merged into what was there.
+- A name it may leave out keeps what the context carried.
+
+```ts
+const maybe = middleware<{
+  context: { a: 1 };
+  result: void;
+  adds: { a?: 2 };
+}>(async ({ next }) => next({}));
+// context.a is 1 | 2: left out, the 1 it was given stands
+```
 
 A middleware names only what it needs from the context, never a whole stack.
 It then goes on any stack whose context carries that much — `withTrace` above
@@ -110,6 +137,38 @@ const withTrace = middleware<{
 
 - Goes on any stack whose context carries `user`, whatever else is on it.
 - Refused on a stack that does not, so order is held by the types.
+
+## Rewriting a value
+
+- `next()` always takes any value the middleware named in its `context`, so a
+  middleware may hand on what it was given, changed.
+- A rewrite keeps the type; only `adds` changes one.
+- A middleware adding nothing takes nothing, or only rewrites.
+
+```ts
+const trimming = middleware<{ context: { sku: string }; result: string }>(
+  async ({ context, next }) => next({ sku: context.sku.trim() }),
+);
+```
+
+## Adding is handing over
+
+- A middleware that adds **must** call `next()` and answer with what it handed
+  back. Anything it added is only on the context `next()` carries, so answering
+  around it would drop it.
+- Refusing to hand over, or answering something of its own, is a compile error.
+- A middleware adding nothing is free either way: it may short-circuit, and it
+  may rewrite the result.
+
+```ts
+middleware<{ context: {}; result: string; adds: { a: 1 } }>(async ({ next }) => {
+  const settled = await next({ a: 1 });
+
+  console.warn(settled);
+
+  return settled; // answering anything else is refused
+});
+```
 
 ## The spec is required
 
