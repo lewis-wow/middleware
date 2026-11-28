@@ -20,10 +20,11 @@ git clone https://github.com/lewis-wow/middleware.git packages/middleware
 
 ## Spec
 
-- 1 named type argument, never 2 positional.
-- `context` — what every middleware on the stack is given.
+- 1 named type argument, never positional ones.
+- `context` — what the middleware needs to be given.
 - `result` — what the stack answers.
-- Named at the call, so it is never inferred away to `unknown`.
+- `adds` — what it hands on beyond what it got. Optional.
+- Named at the call, so nothing is inferred away to `unknown`.
 
 ```ts
 type ReserveSpec = { context: { sku: string }; result: string };
@@ -54,7 +55,7 @@ const logging = middleware<ReserveSpec>(async ({ context, next }) => {
 ```ts
 const reserveMiddleware = middlewareFor<ReserveSpec>();
 
-const logging = reserveMiddleware(async ({ context, next }) => next());
+const counting = reserveMiddleware(async ({ next }) => next());
 ```
 
 ## middlewareStack()
@@ -70,6 +71,46 @@ await stack.run({ context: { sku: "WIDGET-1" }, body: async () => "reserved" });
 // first in → second in → body → second out → first out
 ```
 
+## Adding to the context
+
+- A middleware may hand the rest of the stack more than it was given.
+- Name what it adds; `next()` then takes it.
+- Every later middleware, and the body, sees it typed.
+
+```ts
+const withUser = middleware<{
+  context: { sku: string };
+  result: string;
+  adds: { user: { id: number } };
+}>(async ({ context, next }) => next({ user: { id: context.sku.length } }));
+
+const stack = middlewareStack<ReserveSpec>().use(withUser).use(withTrace);
+
+await stack.run({
+  context: { sku: "WIDGET-1" },
+  body: async (context) => `${context.sku} ${context.user.id} ${context.traceId}`,
+});
+```
+
+- What it adds is **not** inferred from the `next()` call. Name it, or the
+  context is unchanged.
+- A middleware adding nothing stays as it was: `next()` takes no argument.
+
+A middleware names only what it needs from the context, never a whole stack.
+It then goes on any stack whose context carries that much — `withTrace` above
+never hears of `sku`.
+
+```ts
+const withTrace = middleware<{
+  context: { user: { id: number } };
+  result: string;
+  adds: { traceId: string };
+}>(async ({ context, next }) => next({ traceId: `t-${context.user.id}` }));
+```
+
+- Goes on any stack whose context carries `user`, whatever else is on it.
+- Refused on a stack that does not, so order is held by the types.
+
 ## The spec is required
 
 - Leaving it out is a compile error, never an `unknown` stack.
@@ -77,7 +118,7 @@ await stack.run({ context: { sku: "WIDGET-1" }, body: async () => "reserved" });
 
 ```text
 Argument of type '({ next }) => Promise<any>' is not assignable to parameter
-of type 'ErrorMessage<"name the spec: middleware<{ context: …, result: … }>(…)">'
+of type 'ErrorMessage<"name the spec: middleware<{ context: …, result: …, adds?: … }>(…)">'
 ```
 
 ## ErrorMessage
